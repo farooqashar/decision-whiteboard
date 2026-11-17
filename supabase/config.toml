@@ -1,0 +1,3 @@
+# Used only if you deploy with the Supabase CLI.
+[functions.summarize]
+verify_jwt = false

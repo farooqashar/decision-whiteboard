@@ -1,0 +1,20 @@
+# DigitalOcean App Platform spec (reference).
+# You can paste this into Apps -> your app -> Settings -> App Spec -> Edit,
+# then fill in the two env values. Setting things up through the UI works too (see README).
+name: decision-whiteboard
+static_sites:
+  - name: web
+    github:
+      repo: farooqashar/decision-whiteboard
+      branch: main
+      deploy_on_push: true
+    build_command: npm run build
+    output_dir: dist
+    catchall_document: index.html   # makes /b/<id> links work on refresh
+    envs:
+      - key: VITE_SUPABASE_URL
+        scope: BUILD_TIME
+        value: "https://YOUR-PROJECT-REF.supabase.co"
+      - key: VITE_SUPABASE_ANON_KEY
+        scope: BUILD_TIME
+        value: "your-anon-public-key"
