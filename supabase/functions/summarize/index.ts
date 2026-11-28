@@ -195,7 +195,8 @@ Deno.serve(async (req) => {
     const limits: Array<[string, number, number, (wait: number) => string]> = [
       [`ip:${clientIp(req.headers)}`, 3600, IP_LIMIT_PER_HOUR,
         (w) => `Too many summaries from your network. Try again in ${Math.ceil(w / 60)} minutes.`],
-      [`board:${board_id}`, BOARD_COOLDOWN_SECONDS, 1,
+      // board.id is the database's spelling, so every spelling of one id shares a bucket.
+      [`board:${board.id}`, BOARD_COOLDOWN_SECONDS, 1,
         (w) => `This board was just summarized. Try again in ${w} seconds.`],
       ["all", 3600, SITE_LIMIT_PER_HOUR,
         (w) => `Summaries are busy right now. Try again in ${Math.ceil(w / 60)} minutes.`],

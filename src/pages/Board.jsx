@@ -8,8 +8,35 @@ const COLORS = ["#fff4b8", "#d9f2ff", "#e3f9d9", "#ffe0e6", "#ece3ff", "#ffe8cc"
 
 function colorFor(name) {
   let h = 0;
-  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  for (const c of name || "") h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return COLORS[h % COLORS.length];
+}
+
+// Adds freshly loaded notes to the ones on screen, oldest first, one per id.
+function mergeNotes(prev, fresh) {
+  const byId = new Map(prev.map((n) => [n.id, n]));
+  for (const n of fresh) byId.set(n.id, n);
+  return [...byId.values()].sort((a, b) => {
+    const d = Date.parse(a.created_at) - Date.parse(b.created_at);
+    // Fall back to the text, which sorts the same way, if a browser can't parse it.
+    return Number.isNaN(d) ? String(a.created_at).localeCompare(String(b.created_at)) : d;
+  });
+}
+
+// Runs fn at most once at a time. Calls that arrive while it runs are folded
+// into one more run afterwards, so a burst of events means at most two loads.
+function coalesced(fn) {
+  let running = false;
+  let again = false;
+  return async function run() {
+    if (running) { again = true; return; }
+    running = true;
+    try {
+      do { again = false; await fn(); } while (again);
+    } finally {
+      running = false;
+    }
+  };
 }
 
 function getSavedName() {
@@ -51,23 +78,38 @@ export default function Board() {
   }, [id]);
 
   // Realtime: new notes and summary updates from anyone, broadcast by the
-  // database to a topic named after the board id (migration 0002)
+  // database to a topic named after the board id (migration 0002). The topic
+  // uses the id as the database spells it, so a link with an upper-case id
+  // still gets updates. Anyone with the link can also send to this public
+  // channel, so an event is only a nudge: reload what's stored rather than
+  // showing the event's payload.
+  const boardId = board?.id;
   useEffect(() => {
-    const channel = supabase
-      .channel(`board:${id}`)
-      .on("broadcast", { event: "note_added" }, ({ payload }) => {
-        if (!payload?.id) return;
-        setNotes((prev) => (prev.some((x) => x.id === payload.id) ? prev : [...prev, payload]));
-      })
-      .on("broadcast", { event: "summary_updated" }, ({ payload }) => {
-        if (!payload) return;
+    if (!boardId) return;
+    let cancelled = false;
+    const reloadNotes = coalesced(async () => {
+      const { data } = await supabase.rpc("get_board_notes", { p_board_id: boardId });
+      if (!cancelled && data) setNotes((prev) => mergeNotes(prev, data));
+    });
+    const reloadSummary = coalesced(async () => {
+      const { data } = await supabase.rpc("get_board", { p_id: boardId }).maybeSingle();
+      if (!cancelled && data) {
         setBoard((prev) => (prev
-          ? { ...prev, summary: payload.summary, summarized_at: payload.summarized_at }
+          ? { ...prev, summary: data.summary, summarized_at: data.summarized_at }
           : prev));
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [id]);
+      }
+    });
+    const channel = supabase
+      .channel(`board:${boardId}`)
+      .on("broadcast", { event: "note_added" }, reloadNotes)
+      .on("broadcast", { event: "summary_updated" }, reloadSummary)
+      .subscribe((status) => {
+        // Catch up on anything that landed before the channel was ready, or
+        // while it was disconnected.
+        if (status === "SUBSCRIBED") { reloadNotes(); reloadSummary(); }
+      });
+    return () => { cancelled = true; supabase.removeChannel(channel); };
+  }, [boardId]);
 
   async function addNote(e) {
     e.preventDefault();
