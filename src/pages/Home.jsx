@@ -32,8 +32,7 @@ export default function Home() {
     if (!t) return;
     setBusy(true);
     setError("");
-    const { data, error } = await supabase
-      .from("boards").insert({ title: t }).select("id, title").single();
+    const { data, error } = await supabase.rpc("create_board", { p_title: t }).single();
     setBusy(false);
     if (error) return setError(error.message);
     rememberBoard(data);
