@@ -87,21 +87,23 @@ Deno.serve(async (req) => {
 
     const { data: notes, count: noteCount, error: notesErr } = await supabase
       .from("notes").select("author, content, created_at", { count: "exact" })
-      .eq("board_id", board_id).order("created_at", { ascending: true }).limit(500);
+      .eq("board_id", board_id).order("created_at", { ascending: false }).limit(500);
     if (notesErr) return json({ error: notesErr.message }, 500);
     if (!notes || notes.length === 0) return json({ error: "Add some notes first" }, 400);
 
+    // Keep the newest notes that fit, so new notes are always summarized.
+    const total = noteCount ?? notes.length;
     const lines: string[] = [];
     let used = 0;
     for (const [i, n] of notes.entries()) {
-      const line = `${i + 1}. [${n.author}] ${n.content}`;
-      if (used + line.length + 1 > MAX_NOTES_CHARS) {
-        lines.push(`(${notes.length - i} more notes omitted for length)`);
-        break;
-      }
+      const line = `${total - i}. [${n.author}] ${n.content}`;
+      if (used + line.length + 1 > MAX_NOTES_CHARS) break;
       lines.push(line);
       used += line.length + 1;
     }
+    const included = lines.length;
+    lines.reverse();
+    if (included < total) lines.unshift(`(${total - included} earlier notes omitted for length)`);
     const notesText = lines.join("\n");
 
     const aiRes = await fetch("https://api.anthropic.com/v1/messages", {
@@ -137,7 +139,8 @@ Deno.serve(async (req) => {
     } catch {
       summary = { summary: cleaned, consensus: "", agreements: [], disagreements: [], open_questions: [], decision: "" };
     }
-    summary.note_count = noteCount ?? notes.length;
+    summary.note_count = total;
+    summary.notes_included = included;
     summary.model = model;
 
     const summarized_at = new Date().toISOString();

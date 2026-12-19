@@ -180,7 +180,9 @@ export default function Board() {
             <List title="Open questions" items={s.open_questions} />
             {board.summarized_at && (
               <p className="muted small">
-                Based on {s.note_count} notes · {new Date(board.summarized_at).toLocaleString()}
+                Based on {s.notes_included != null && s.notes_included < s.note_count
+                  ? `the latest ${s.notes_included} of ${s.note_count}`
+                  : s.note_count} notes · {new Date(board.summarized_at).toLocaleString()}
               </p>
             )}
           </div>
