@@ -18,7 +18,7 @@ alter table public.summarize_usage enable row level security;
 revoke all on public.summarize_usage from anon, authenticated;
 
 -- Atomically decides whether a summarize call may spend an Anthropic request.
--- Returns 'ok', 'not_found', 'unchanged' (no new notes since the last summary),
+-- Returns 'ok', 'not_found', 'empty' (no notes), 'unchanged' (no new notes since the last summary),
 -- 'cooldown' (board summarized too recently) or 'budget' (daily limit reached).
 create or replace function public.claim_summarize(
   p_board_id uuid,
@@ -31,13 +31,17 @@ as $$
 declare
   b public.boards%rowtype;
   used integer;
+  total bigint;
 begin
   select * into b from public.boards where id = p_board_id for update;
   if not found then return 'not_found'; end if;
 
-  if b.summarized_at is not null and not exists (
-    select 1 from public.notes n where n.board_id = p_board_id and n.created_at > b.summarized_at
-  ) then
+  select count(*) into total from public.notes n where n.board_id = p_board_id;
+  if total = 0 then return 'empty'; end if;
+
+  -- summary.note_count is the board's note count when the notes were loaded.
+  -- Notes are never deleted, so an equal count means nothing new was posted.
+  if b.summary is not null and coalesce((b.summary->>'note_count')::bigint, -1) >= total then
     return 'unchanged';
   end if;
 

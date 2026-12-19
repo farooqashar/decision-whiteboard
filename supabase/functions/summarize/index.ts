@@ -73,6 +73,7 @@ Deno.serve(async (req) => {
     });
     if (claimErr) return json({ error: claimErr.message }, 500);
     if (claim === "not_found") return json({ error: "Board not found" }, 404);
+    if (claim === "empty") return json({ error: "Add some notes first" }, 400);
     if (claim === "unchanged") {
       return json({ summary: board.summary, summarized_at: board.summarized_at });
     }
@@ -84,8 +85,8 @@ Deno.serve(async (req) => {
     }
     if (claim !== "ok") return json({ error: "Unexpected limiter result" }, 500);
 
-    const { data: notes, error: notesErr } = await supabase
-      .from("notes").select("author, content, created_at")
+    const { data: notes, count: noteCount, error: notesErr } = await supabase
+      .from("notes").select("author, content, created_at", { count: "exact" })
       .eq("board_id", board_id).order("created_at", { ascending: true }).limit(500);
     if (notesErr) return json({ error: notesErr.message }, 500);
     if (!notes || notes.length === 0) return json({ error: "Add some notes first" }, 400);
@@ -136,7 +137,7 @@ Deno.serve(async (req) => {
     } catch {
       summary = { summary: cleaned, consensus: "", agreements: [], disagreements: [], open_questions: [], decision: "" };
     }
-    summary.note_count = notes.length;
+    summary.note_count = noteCount ?? notes.length;
     summary.model = model;
 
     const summarized_at = new Date().toISOString();
