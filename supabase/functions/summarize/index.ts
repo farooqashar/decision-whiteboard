@@ -4,6 +4,9 @@
 //
 // Required secret:  ANTHROPIC_API_KEY
 // Optional secret:  ANTHROPIC_MODEL (defaults to claude-haiku-5-5)
+// Optional secret:  SUMMARIZE_DAILY_LIMIT (Claude calls per UTC day across all boards, default 100)
+// Optional secret:  SUMMARIZE_COOLDOWN_SECONDS (per-board wait between calls, default 60)
+// Requires supabase/migrations/0002_summarize_limits.sql.
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided automatically.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -12,6 +15,13 @@ const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const MAX_NOTES_CHARS = 40_000;
+
+const intEnv = (name: string, fallback: number) => {
+  const n = Number.parseInt(Deno.env.get(name) ?? "", 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
 
 const json = (body: unknown, status = 200) =>
@@ -53,8 +63,26 @@ Deno.serve(async (req) => {
     );
 
     const { data: board, error: boardErr } = await supabase
-      .from("boards").select("id, title").eq("id", board_id).single();
+      .from("boards").select("id, title, summary, summarized_at").eq("id", board_id).single();
     if (boardErr || !board) return json({ error: "Board not found" }, 404);
+
+    const { data: claim, error: claimErr } = await supabase.rpc("claim_summarize", {
+      p_board_id: board_id,
+      p_cooldown_seconds: intEnv("SUMMARIZE_COOLDOWN_SECONDS", 60),
+      p_daily_limit: intEnv("SUMMARIZE_DAILY_LIMIT", 100),
+    });
+    if (claimErr) return json({ error: claimErr.message }, 500);
+    if (claim === "not_found") return json({ error: "Board not found" }, 404);
+    if (claim === "unchanged") {
+      return json({ summary: board.summary, summarized_at: board.summarized_at });
+    }
+    if (claim === "cooldown") {
+      return json({ error: "This board was just summarized. Try again in a minute." }, 429);
+    }
+    if (claim === "budget") {
+      return json({ error: "Daily summarize limit reached. Try again tomorrow." }, 429);
+    }
+    if (claim !== "ok") return json({ error: "Unexpected limiter result" }, 500);
 
     const { data: notes, error: notesErr } = await supabase
       .from("notes").select("author, content, created_at")
@@ -62,9 +90,18 @@ Deno.serve(async (req) => {
     if (notesErr) return json({ error: notesErr.message }, 500);
     if (!notes || notes.length === 0) return json({ error: "Add some notes first" }, 400);
 
-    const notesText = notes
-      .map((n, i) => `${i + 1}. [${n.author}] ${n.content}`)
-      .join("\n");
+    const lines: string[] = [];
+    let used = 0;
+    for (const [i, n] of notes.entries()) {
+      const line = `${i + 1}. [${n.author}] ${n.content}`;
+      if (used + line.length + 1 > MAX_NOTES_CHARS) {
+        lines.push(`(${notes.length - i} more notes omitted for length)`);
+        break;
+      }
+      lines.push(line);
+      used += line.length + 1;
+    }
+    const notesText = lines.join("\n");
 
     const aiRes = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
