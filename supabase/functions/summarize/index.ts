@@ -137,6 +137,9 @@ Deno.serve(async (req) => {
     try {
       summary = JSON.parse(cleaned);
     } catch {
+      summary = null;
+    }
+    if (!summary || typeof summary !== "object" || Array.isArray(summary)) {
       summary = { summary: cleaned, consensus: "", agreements: [], disagreements: [], open_questions: [], decision: "" };
     }
     summary.note_count = total;
