@@ -30,10 +30,14 @@ security definer
 set search_path = public
 as $$
   select *
-  from public.notes
-  where board_id = p_board_id
-  order by created_at asc
-  limit 500;
+  from (
+    select *
+    from public.notes
+    where board_id = p_board_id
+    order by created_at desc, id desc
+    limit 500
+  ) recent
+  order by created_at asc, id asc;
 $$;
 
 create or replace function public.create_board(p_title text)
