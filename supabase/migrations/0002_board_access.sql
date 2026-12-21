@@ -98,7 +98,7 @@ set search_path = public
 as $$
 begin
   perform realtime.send(
-    to_jsonb(new),
+    jsonb_build_object('id', new.id),
     'note_added',
     'board:' || new.board_id::text,
     false
@@ -115,11 +115,7 @@ set search_path = public
 as $$
 begin
   perform realtime.send(
-    jsonb_build_object(
-      'id', new.id,
-      'summary', new.summary,
-      'summarized_at', new.summarized_at
-    ),
+    jsonb_build_object('id', new.id),
     'summary_updated',
     'board:' || new.id::text,
     false

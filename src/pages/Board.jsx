@@ -48,21 +48,25 @@ export default function Board() {
     return () => { cancelled = true; };
   }, [id]);
 
-  // Realtime: new notes and summary updates broadcast per board id
+  // Realtime: triggers broadcast a signal per board id; re-fetch authoritative
+  // rows via RPC so visitors cannot forge notes or AI summaries on the channel.
   useEffect(() => {
+    let cancelled = false;
     const channel = supabase
       .channel(`board:${id}`)
-      .on("broadcast", { event: "note_added" }, ({ payload }) => {
-        if (!payload?.id) return;
-        setNotes((prev) =>
-          prev.some((x) => x.id === payload.id) ? prev : [...prev, payload]);
+      .on("broadcast", { event: "note_added" }, async () => {
+        const { data } = await supabase.rpc("get_board_notes", { p_board_id: id });
+        if (!cancelled && Array.isArray(data)) setNotes(data);
       })
-      .on("broadcast", { event: "summary_updated" }, ({ payload }) => {
-        if (!payload) return;
-        setBoard((prev) => (prev ? { ...prev, ...payload } : prev));
+      .on("broadcast", { event: "summary_updated" }, async () => {
+        const { data } = await supabase.rpc("get_board", { p_id: id }).maybeSingle();
+        if (!cancelled && data) setBoard(data);
       })
       .subscribe();
-    return () => { supabase.removeChannel(channel); };
+    return () => {
+      cancelled = true;
+      supabase.removeChannel(channel);
+    };
   }, [id]);
 
   async function addNote(e) {
