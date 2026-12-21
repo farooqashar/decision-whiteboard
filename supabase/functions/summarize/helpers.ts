@@ -1,6 +1,7 @@
 export const MAX_NOTES = 200;
 export const MAX_CHARS = 60_000;
-export const BOARD_COOLDOWN_MS = 30_000;
+export const BOARD_COOLDOWN_SECONDS = 30;
+export const BOARD_COOLDOWN_MS = BOARD_COOLDOWN_SECONDS * 1_000;
 export const IP_HOURLY_LIMIT = 20;
 
 export interface NoteRow {

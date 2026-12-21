@@ -8,6 +8,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
+  BOARD_COOLDOWN_SECONDS,
   IP_HOURLY_LIMIT,
   MAX_NOTES,
   buildCorsHeaders,
@@ -118,6 +119,18 @@ Deno.serve(async (req) => {
     }
 
     if (isWithinCooldown(board.summarized_at)) {
+      return json({ error: "Please wait before summarizing again" }, 429, cors);
+    }
+
+    const { data: claimed, error: claimErr } = await supabase.rpc(
+      "claim_board_summarize",
+      { p_board_id: board_id, p_cooldown_seconds: BOARD_COOLDOWN_SECONDS },
+    );
+    if (claimErr) {
+      console.error("Failed to claim board cooldown:", claimErr);
+      return json({ error: "Rate limit check failed" }, 500, cors);
+    }
+    if (!claimed) {
       return json({ error: "Please wait before summarizing again" }, 429, cors);
     }
 

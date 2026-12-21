@@ -40,3 +40,31 @@ $$;
 
 revoke all on function public.check_summarize_rate_limit(text, integer) from public, anon, authenticated;
 grant execute on function public.check_summarize_rate_limit(text, integer) to service_role;
+
+-- Atomically claim the per-board cooldown slot before calling Claude so
+-- overlapping requests cannot start duplicate paid generations.
+create or replace function public.claim_board_summarize(
+  p_board_id uuid,
+  p_cooldown_seconds integer default 30
+)
+returns boolean
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_rows integer;
+begin
+  update public.boards
+  set summarized_at = now()
+  where id = p_board_id
+    and (
+      summarized_at is null
+      or summarized_at <= now() - make_interval(secs => p_cooldown_seconds)
+    );
+  get diagnostics v_rows = row_count;
+  return v_rows > 0;
+end;
+$$;
+
+revoke all on function public.claim_board_summarize(uuid, integer) from public, anon, authenticated;
+grant execute on function public.claim_board_summarize(uuid, integer) to service_role;
