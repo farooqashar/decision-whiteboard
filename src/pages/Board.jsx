@@ -35,8 +35,8 @@ export default function Board() {
     (async () => {
       setLoading(true);
       const [{ data: b, error: bErr }, { data: n }] = await Promise.all([
-        supabase.from("boards").select("*").eq("id", id).maybeSingle(),
-        supabase.from("notes").select("*").eq("board_id", id).order("created_at"),
+        supabase.rpc("get_board", { p_id: id }).maybeSingle(),
+        supabase.rpc("get_board_notes", { p_board_id: id }),
       ]);
       if (cancelled) return;
       if (bErr || !b) { setNotFound(true); setLoading(false); return; }
@@ -48,17 +48,19 @@ export default function Board() {
     return () => { cancelled = true; };
   }, [id]);
 
-  // Realtime: new notes and summary updates from anyone
+  // Realtime: new notes and summary updates broadcast per board id
   useEffect(() => {
     const channel = supabase
-      .channel(`board-${id}`)
-      .on("postgres_changes",
-        { event: "INSERT", schema: "public", table: "notes", filter: `board_id=eq.${id}` },
-        (payload) => setNotes((prev) =>
-          prev.some((x) => x.id === payload.new.id) ? prev : [...prev, payload.new]))
-      .on("postgres_changes",
-        { event: "UPDATE", schema: "public", table: "boards", filter: `id=eq.${id}` },
-        (payload) => setBoard((prev) => ({ ...prev, ...payload.new })))
+      .channel(`board:${id}`)
+      .on("broadcast", { event: "note_added" }, ({ payload }) => {
+        if (!payload?.id) return;
+        setNotes((prev) =>
+          prev.some((x) => x.id === payload.id) ? prev : [...prev, payload]);
+      })
+      .on("broadcast", { event: "summary_updated" }, ({ payload }) => {
+        if (!payload) return;
+        setBoard((prev) => (prev ? { ...prev, ...payload } : prev));
+      })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
   }, [id]);
@@ -72,7 +74,7 @@ export default function Board() {
     setPosting(true);
     setError("");
     const { data, error } = await supabase
-      .from("notes").insert({ board_id: id, author, content }).select().single();
+      .rpc("add_note", { p_board_id: id, p_author: author, p_content: content }).single();
     setPosting(false);
     if (error) return setError(error.message);
     setNotes((prev) => (prev.some((x) => x.id === data.id) ? prev : [...prev, data]));
