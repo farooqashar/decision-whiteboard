@@ -55,16 +55,21 @@ export function getClientIp(headers: Headers): string {
 }
 
 export function hasNoNewNotes(
-  board: { summary: unknown; summarized_at: string | null },
+  board: { summary: { latest_note_at?: string } | null; summarized_at: string | null },
   latestNoteCreatedAt: string | null,
 ): boolean {
-  if (board.summary == null || !board.summarized_at || !latestNoteCreatedAt) {
+  if (board.summary == null || !latestNoteCreatedAt) {
     return false;
   }
-  const summarizedMs = Date.parse(board.summarized_at);
+  const watermark =
+    typeof board.summary.latest_note_at === "string"
+      ? board.summary.latest_note_at
+      : board.summarized_at;
+  if (!watermark) return false;
+  const watermarkMs = Date.parse(watermark);
   const latestNoteMs = Date.parse(latestNoteCreatedAt);
-  if (Number.isNaN(summarizedMs) || Number.isNaN(latestNoteMs)) return false;
-  return latestNoteMs <= summarizedMs;
+  if (Number.isNaN(watermarkMs) || Number.isNaN(latestNoteMs)) return false;
+  return latestNoteMs <= watermarkMs;
 }
 
 export function isWithinCooldown(

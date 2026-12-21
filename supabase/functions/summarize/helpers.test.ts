@@ -45,11 +45,18 @@ test("getClientIp prefers cf-connecting-ip and falls back to x-real-ip / x-forwa
   assert.equal(getClientIp(new Headers()), "unknown");
 });
 
-test("hasNoNewNotes detects unchanged boards", () => {
-  const board = { summary: { summary: "ok" }, summarized_at: "2026-01-01T12:00:00.000Z" };
-  assert.equal(hasNoNewNotes(board, "2026-01-01T11:59:59.000Z"), true);
-  assert.equal(hasNoNewNotes(board, "2026-01-01T12:00:00.000Z"), true);
-  assert.equal(hasNoNewNotes(board, "2026-01-01T12:00:01.000Z"), false);
+test("hasNoNewNotes detects unchanged boards using latest_note_at or summarized_at fallback", () => {
+  const boardWithWatermark = {
+    summary: { summary: "ok", latest_note_at: "2026-01-01T11:59:50.000Z" },
+    summarized_at: "2026-01-01T12:00:00.000Z",
+  };
+  // Note posted during generation (after latest_note_at, before summarized_at) must NOT be treated as summarized
+  assert.equal(hasNoNewNotes(boardWithWatermark, "2026-01-01T11:59:55.000Z"), false);
+  assert.equal(hasNoNewNotes(boardWithWatermark, "2026-01-01T11:59:50.000Z"), true);
+
+  const legacyBoard = { summary: { summary: "ok" }, summarized_at: "2026-01-01T12:00:00.000Z" };
+  assert.equal(hasNoNewNotes(legacyBoard, "2026-01-01T11:59:59.000Z"), true);
+  assert.equal(hasNoNewNotes(legacyBoard, "2026-01-01T12:00:01.000Z"), false);
   assert.equal(hasNoNewNotes({ summary: null, summarized_at: null }, "2026-01-01T11:00:00.000Z"), false);
 });
 

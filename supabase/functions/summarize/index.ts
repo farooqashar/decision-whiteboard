@@ -167,6 +167,7 @@ Deno.serve(async (req) => {
       summary = { summary: cleaned, consensus: "", agreements: [], disagreements: [], open_questions: [], decision: "" };
     }
     summary.note_count = noteCount;
+    summary.latest_note_at = latestNoteCreatedAt;
     summary.model = model;
 
     const summarized_at = new Date().toISOString();
