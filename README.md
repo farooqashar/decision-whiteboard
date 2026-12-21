@@ -33,17 +33,17 @@ Browser (React)  ──read/write notes──▶  Supabase Postgres (RLS)
 2. Paste the entire contents of [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) and click **Run**.
 3. Check **Table Editor**: you should see `boards` and `notes`.
 
-### 3. Supabase: add your Claude API key
-1. Get a key at [console.anthropic.com](https://console.anthropic.com) (add a few dollars of credit).
-2. Supabase sidebar → **Edge Functions** → **Secrets** → add:
+### 3. Supabase: add your Claude API key and rate-limit setup
+1. Get a key at [console.anthropic.com](https://console.anthropic.com) (add a few dollars of credit, and set a monthly spend limit on the workspace as a backstop).
+2. In **SQL Editor**, run [`supabase/migrations/0003_summarize_rate_limit.sql`](supabase/migrations/0003_summarize_rate_limit.sql) to create the service-role-only rate-limit table and helper function.
+3. Supabase sidebar → **Edge Functions** → **Secrets** → add:
    - `ANTHROPIC_API_KEY` = your key
+   - `ALLOWED_ORIGINS` = comma-separated allowed browser origins (e.g. `https://your-app.ondigitalocean.app,http://localhost:5173`)
    - *(optional)* `ANTHROPIC_MODEL` = a different model ID (defaults to `claude-haiku-5-5`)
 
-### 4. Supabase: create the Edge Function
-1. **Edge Functions** → **Deploy a new function** → **Via Editor**.
-2. Name it exactly **`summarize`**.
-3. Replace the starter code with the contents of [`supabase/functions/summarize/index.ts`](supabase/functions/summarize/index.ts) and click **Deploy**.
-4. In the function's **Details / Settings**, turn **off** "Verify JWT" (Enforce JWT verification). The board is public with no logins, and the newer Supabase publishable keys aren't JWTs, so leaving it on can cause 401 errors.
+### 4. Supabase: deploy the Edge Function
+1. Deploy `supabase/functions/summarize` (both `index.ts` and `helpers.ts`) with the Supabase CLI (`supabase functions deploy summarize --no-verify-jwt`) or via **Edge Functions** → **Deploy a new function** → **Via Editor** named **`summarize`**.
+2. In the function's **Details / Settings**, turn **off** "Verify JWT" (Enforce JWT verification). The board is public with no logins, and the newer Supabase publishable keys aren't JWTs, so leaving it on can cause 401 errors.
 
 ### 5. Supabase: copy your keys for the site
 **Project Settings** → **API Keys** (or the **Connect** button at the top). Copy:
@@ -92,7 +92,7 @@ The local site uses your hosted Supabase project, including the deployed `summar
 ## Security notes (MVP)
 - No logins: anyone with a board link can read it and add notes. Nobody can edit or delete from the browser.
 - Only the Edge Function (service role) can write summaries. Your Claude key never reaches the browser.
-- Anyone could press Summarize repeatedly. That's fine at hobby scale. Add rate limiting or auth before sharing widely.
+- Summarize enforces an `ALLOWED_ORIGINS` allow-list, skips Claude when no new notes were added since the last summary, applies a 30-second per-board cooldown and an hourly per-IP limit, caps prompt input to the latest 200 notes / 60k characters, and logs raw upstream/database errors server-side without returning them to the browser. Set a monthly spend limit on your Anthropic workspace as an extra backstop.
 
 ## Ideas for next steps
 - Edit/delete your own notes (Supabase anonymous auth + an RLS policy on `auth.uid()`)
