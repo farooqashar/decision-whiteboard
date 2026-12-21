@@ -154,7 +154,7 @@ Deno.serve(async (req) => {
       },
       body: JSON.stringify({
         model,
-        max_tokens: 1024,
+        max_tokens: 1500,
         system: SYSTEM_PROMPT,
         messages: [{
           role: "user",
@@ -170,6 +170,10 @@ Deno.serve(async (req) => {
     }
 
     const ai = await aiRes.json();
+    if (ai.stop_reason === "max_tokens") {
+      console.error("Claude response truncated at max_tokens");
+      return json({ error: "Claude API error (truncated)" }, 502, cors);
+    }
     const text: string = ai.content?.find((b: { type: string }) => b.type === "text")?.text ?? "";
     const cleaned = text.replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
 
