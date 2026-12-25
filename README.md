@@ -16,7 +16,8 @@ Browser (React)  ──read/write notes──▶  Supabase Postgres (RLS)
 | Path | What it is |
 | --- | --- |
 | `src/` | The React app: home page (`/`) and board page (`/b/:id`) |
-| `supabase/migrations/0001_init.sql` | Tables, security policies, realtime setup |
+| `supabase/migrations/0001_init.sql` | Initial tables and RLS setup |
+| `supabase/migrations/0002_board_access.sql` | Board-scoped RPCs and Realtime Broadcast triggers |
 | `supabase/functions/summarize/index.ts` | Edge Function that calls Claude and saves the result |
 | `.do/app.yaml` | DigitalOcean App Platform spec (reference) |
 
@@ -31,7 +32,8 @@ Browser (React)  ──read/write notes──▶  Supabase Postgres (RLS)
 ### 2. Supabase: create the tables
 1. Left sidebar → **SQL Editor** → **New query**.
 2. Paste the entire contents of [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) and click **Run**.
-3. Check **Table Editor**: you should see `boards` and `notes`.
+3. Run [`supabase/migrations/0002_board_access.sql`](supabase/migrations/0002_board_access.sql) the same way to lock direct table access and enable board-scoped RPCs and Realtime Broadcast.
+4. Check **Table Editor**: you should see `boards` and `notes`.
 
 ### 3. Supabase: add your Claude API key
 1. Get a key at [console.anthropic.com](https://console.anthropic.com) (add a few dollars of credit).
@@ -86,11 +88,11 @@ The local site uses your hosted Supabase project, including the deployed `summar
 | Summarize → "ANTHROPIC_API_KEY secret is not set" | Add the secret (step 3). It takes effect right away. |
 | Summarize → Claude API error 404 | Model ID not available to your key. Set `ANTHROPIC_MODEL` to one listed in the Anthropic console. |
 | Refreshing a board link → 404 | Set the Catchall document to `index.html` (step 6.5). |
-| Notes from others don't appear live | Re-run the SQL (it adds tables to the `supabase_realtime` publication). |
+| Notes from others don't appear live | Re-run `0002_board_access.sql` (it sets up Realtime Broadcast triggers). |
 | Supabase project paused | Free projects pause after a week of inactivity. Click **Restore** in the dashboard. |
 
 ## Security notes (MVP)
-- No logins: anyone with a board link can read it and add notes. Nobody can edit or delete from the browser.
+- No logins: anyone with a board link can read it and add notes. Direct table reads/writes with the anon key are blocked by RLS; access goes through `security definer` RPCs scoped to a board id, and nobody can edit or delete from the browser.
 - Only the Edge Function (service role) can write summaries. Your Claude key never reaches the browser.
 - Anyone could press Summarize repeatedly. That's fine at hobby scale. Add rate limiting or auth before sharing widely.
 
