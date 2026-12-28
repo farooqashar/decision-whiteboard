@@ -1,24 +1,24 @@
 // Supabase Edge Function: summarize
-// Loads every note on a board, asks Claude for a summary / consensus / decision,
+// Loads recent notes on a board, asks Claude for a summary / consensus / decision,
 // saves the result on the board row, and returns it.
 //
-// Required secret:  ANTHROPIC_API_KEY
+// Required secrets: ANTHROPIC_API_KEY and ALLOWED_ORIGINS
 // Optional secret:  ANTHROPIC_MODEL (defaults to claude-haiku-5-5)
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided automatically.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { allowedOrigin, capNotes, MAX_NOTES, MAX_PROMPT_CHARS, type Note } from "./limits.ts";
 
 const cors = {
-  "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { ...cors, "Content-Type": "application/json" },
-  });
+type Admission =
+  | { status: "not_found" | "no_notes" | "cooldown" }
+  | { status: "cached"; summary: unknown; summarized_at: string }
+  | { status: "ready"; title: string; notes: Note[]; newest_note_at: string };
 
 const SYSTEM_PROMPT = `You help a group turn scattered thoughts into a decision.
 You will receive notes written by different people on a shared whiteboard.
@@ -34,81 +34,121 @@ Respond with ONLY a JSON object, no markdown fences, with exactly these keys:
 Base everything only on the notes. Keep each list item short. Use empty arrays when nothing applies.`;
 
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const origin = allowedOrigin(req.headers.get("origin"), Deno.env.get("ALLOWED_ORIGINS"));
+  const headers = new Headers({ Vary: "Origin" });
+  if (origin) {
+    headers.set("Access-Control-Allow-Origin", origin);
+    for (const [name, value] of Object.entries(cors)) headers.set(name, value);
+  }
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { ...Object.fromEntries(headers), "Content-Type": "application/json" },
+    });
+  const failure = (message: string, err?: unknown) => {
+    console.error(message, err);
+    return json({ error: "Could not summarize this board" }, 500);
+  };
+
+  if (!origin) return json({ error: "Origin not allowed" }, 403);
+  if (req.method === "OPTIONS") return new Response("ok", { headers });
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
 
   try {
-    const { board_id } = await req.json().catch(() => ({}));
-    if (!board_id || typeof board_id !== "string") {
-      return json({ error: "board_id is required" }, 400);
-    }
-
-    const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
-    if (!apiKey) return json({ error: "ANTHROPIC_API_KEY secret is not set" }, 500);
-    const model = Deno.env.get("ANTHROPIC_MODEL") ?? "claude-haiku-5-5";
-
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL")!,
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
-    const { data: board, error: boardErr } = await supabase
-      .from("boards").select("id, title").eq("id", board_id).single();
-    if (boardErr || !board) return json({ error: "Board not found" }, 404);
-
-    const { data: notes, error: notesErr } = await supabase
-      .from("notes").select("author, content, created_at")
-      .eq("board_id", board_id).order("created_at", { ascending: true }).limit(500);
-    if (notesErr) return json({ error: notesErr.message }, 500);
-    if (!notes || notes.length === 0) return json({ error: "Add some notes first" }, 400);
-
-    const notesText = notes
-      .map((n, i) => `${i + 1}. [${n.author}] ${n.content}`)
-      .join("\n");
-
-    const aiRes = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 1500,
-        system: SYSTEM_PROMPT,
-        messages: [{
-          role: "user",
-          content: `Whiteboard topic: ${board.title}\n\nNotes:\n${notesText}`,
-        }],
-      }),
+    // Hosted Supabase sets CF-Connecting-IP; a forwarding proxy appends to X-Forwarded-For.
+    const clientIp = req.headers.get("cf-connecting-ip")?.trim() ||
+      req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || null;
+    const { data: allowed, error: limitErr } = await supabase.rpc("take_summarize_ip_slot", {
+      p_client_ip: clientIp,
     });
+    if (limitErr) return failure("Could not check summarize IP quota", limitErr);
+    if (!allowed) return json({ error: "Hourly summarize limit reached" }, 429);
 
-    if (!aiRes.ok) {
-      const detail = await aiRes.text();
-      return json({ error: `Claude API error (${aiRes.status})`, detail }, 502);
+    const boardId = (await req.json().catch(() => null))?.board_id;
+    if (!boardId || typeof boardId !== "string") return json({ error: "board_id is required" }, 400);
+    if (!UUID.test(boardId)) return json({ error: "Board not found" }, 404);
+
+    const leaseArgs = { p_board_id: boardId, p_lease_id: crypto.randomUUID() };
+    const { data: admission, error: boardErr } = await supabase.rpc("begin_summarize", {
+      ...leaseArgs,
+      p_note_limit: MAX_NOTES + 1,
+    });
+    const board = admission as Admission | null;
+    if (boardErr || !board) return failure("Could not read summarize board", boardErr);
+    if (board.status === "not_found") return json({ error: "Board not found" }, 404);
+    if (board.status === "no_notes") return json({ error: "Add some notes first" }, 400);
+    if (board.status === "cooldown") return json({ error: "Please wait before summarizing again" }, 429);
+    if (board.status === "cached") {
+      return json({ summary: board.summary, summarized_at: board.summarized_at });
     }
+    if (board.status !== "ready") return failure("Unexpected summarize board status");
 
-    const ai = await aiRes.json();
-    const text: string = ai.content?.find((b: { type: string }) => b.type === "text")?.text ?? "";
-    const cleaned = text.replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
-
-    let summary;
+    let saved = false;
     try {
-      summary = JSON.parse(cleaned);
-    } catch {
-      summary = { summary: cleaned, consensus: "", agreements: [], disagreements: [], open_questions: [], decision: "" };
+      const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
+      if (!apiKey) return failure("ANTHROPIC_API_KEY secret is not set");
+      const model = Deno.env.get("ANTHROPIC_MODEL") ?? "claude-haiku-5-5";
+      const prefix = `Whiteboard topic: ${board.title}\n\nNotes:\n`;
+      const notes = capNotes(board.notes, MAX_PROMPT_CHARS - SYSTEM_PROMPT.length - prefix.length);
+
+      const aiRes = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+        },
+        signal: AbortSignal.timeout(45_000),
+        body: JSON.stringify({
+          model,
+          max_tokens: 1000,
+          system: SYSTEM_PROMPT,
+          messages: [{ role: "user", content: prefix + notes.text }],
+        }),
+      });
+
+      if (!aiRes.ok) {
+        console.error(`Claude API error (${aiRes.status})`, await aiRes.text().catch((err) => err));
+        return json({ error: `Claude API error (${aiRes.status})` }, 502);
+      }
+
+      const ai = await aiRes.json();
+      const text: string = ai.content?.find((b: { type: string }) => b.type === "text")?.text ?? "";
+      const cleaned = text.replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
+
+      let summary;
+      try {
+        summary = JSON.parse(cleaned);
+      } catch {
+        if (ai.stop_reason === "max_tokens") {
+          console.error("Claude summary was truncated at max_tokens before producing valid JSON");
+          return json({ error: "Could not summarize this board" }, 502);
+        }
+        summary = { summary: cleaned, consensus: "", agreements: [], disagreements: [], open_questions: [], decision: "" };
+      }
+      summary.note_count = notes.count;
+      summary.model = model;
+
+      const { data: summarized_at, error: saveErr } = await supabase.rpc("finish_summarize", {
+        ...leaseArgs,
+        p_summary: summary,
+        p_newest_note_at: board.newest_note_at,
+      });
+      if (saveErr || !summarized_at) return failure("Could not save board summary", saveErr);
+      saved = true;
+      return json({ summary, summarized_at });
+    } finally {
+      if (!saved) {
+        const { error: releaseErr } = await supabase.rpc("finish_summarize", leaseArgs);
+        if (releaseErr) console.error("Could not release summarize lease", releaseErr);
+      }
     }
-    summary.note_count = notes.length;
-    summary.model = model;
-
-    const summarized_at = new Date().toISOString();
-    const { error: saveErr } = await supabase
-      .from("boards").update({ summary, summarized_at }).eq("id", board_id);
-    if (saveErr) return json({ error: saveErr.message }, 500);
-
-    return json({ summary, summarized_at });
   } catch (err) {
-    return json({ error: String(err) }, 500);
+    return failure("Summarize request failed", err);
   }
 });
