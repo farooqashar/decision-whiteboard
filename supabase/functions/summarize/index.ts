@@ -125,6 +125,10 @@ Deno.serve(async (req) => {
       try {
         summary = JSON.parse(cleaned);
       } catch {
+        if (ai.stop_reason === "max_tokens") {
+          console.error("Claude summary was truncated at max_tokens before producing valid JSON");
+          return json({ error: "Could not summarize this board" }, 502);
+        }
         summary = { summary: cleaned, consensus: "", agreements: [], disagreements: [], open_questions: [], decision: "" };
       }
       summary.note_count = notes.count;
